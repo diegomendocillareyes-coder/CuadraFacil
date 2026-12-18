@@ -69,7 +69,7 @@ async function syncVenta(p: VentaPendiente) {
   let ventaId = p.venta_id_remoto ?? p.venta.id
 
   if (!p.cabecera_ok) {
-    const { data, error } = await supabase
+    const { error } = await supabase
       .from('ventas')
       .insert({
         id: p.venta.id,
@@ -78,10 +78,8 @@ async function syncVenta(p: VentaPendiente) {
         metodo_pago: p.venta.metodo_pago,
         fecha_hora: p.venta.fecha_hora,
       })
-      .select('id')
-      .single()
     if (error && !esDuplicado(error)) lanzar(error)
-    ventaId = data?.id ?? p.venta.id
+    ventaId = p.venta.id
     await db.ventasPendientes.update(p.local_id, { cabecera_ok: true, venta_id_remoto: ventaId })
   }
 
@@ -117,14 +115,20 @@ let enCurso: Promise<void> | null = null
 export function sincronizar(userId: string): Promise<void> {
   if (enCurso) return enCurso
   if (typeof navigator !== 'undefined' && !navigator.onLine) return Promise.resolve()
+
   enCurso = (async () => {
+    let huboErrorEnCola = false
     emitir({ sincronizando: true })
     try {
-      const { data } = await supabase.auth.getSession()
+      const { data } = await conTimeout(supabase.auth.getSession(), 8000)
       if (!data.session) throw new Error('Sesión vencida: vuelve a iniciar sesión para sincronizar.')
-      await syncProductos(userId)
-      await syncVentas(userId)
-      emitir({ ultimoError: null, ultimaSync: Date.now() })
+
+      await conTimeout(syncProductos(userId), 12000)
+      await conTimeout(syncVentas(userId), 15000)
+
+      if (!huboErrorEnCola) {
+        emitir({ ultimoError: null, ultimaSync: Date.now() })
+      }
     } catch (e) {
       emitir({ ultimoError: e instanceof Error ? e.message : String(e) })
     } finally {
@@ -133,4 +137,15 @@ export function sincronizar(userId: string): Promise<void> {
     }
   })()
   return enCurso
+}
+
+/** Corta una promesa si la red móvil se queda colgada. */
+function conTimeout<T>(promesa: Promise<T>, ms = 10000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new ErrorRed('Tiempo de espera agotado (red lenta)')), ms)
+    promesa.then(
+      (res) => { clearTimeout(timer); resolve(res) },
+      (err) => { clearTimeout(timer); reject(err) }
+    )
+  })
 }
